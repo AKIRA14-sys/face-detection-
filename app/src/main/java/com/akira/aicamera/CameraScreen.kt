@@ -85,6 +85,13 @@ fun CameraScreen(vm: MainViewModel) {
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
         AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
 
+        // Cyan holographic overlay: face dots + hand skeleton lines
+        HoloOverlay(
+            hands = ui.handLandmarks,
+            faceDots = ui.faceLandmarks,
+            modifier = Modifier.fillMaxSize()
+        )
+
         if (ui.mode == Mode.HAND) {
             CubeView(state = ui.cube, modifier = Modifier.fillMaxSize())
         }
@@ -99,11 +106,11 @@ fun CameraScreen(vm: MainViewModel) {
             verticalArrangement = Arrangement.Top
         ) {
             Text(
-                text = if (ui.mode == Mode.FACE) "FACE MODE" else "HAND MODE",
-                color = Color.White.copy(alpha = 0.7f),
+                text = if (ui.mode == Mode.FACE) "FACE MODE" else "HAND MODE · HOLO",
+                color = Color(0xFF00E5FF).copy(alpha = 0.85f),
                 fontSize = 12.sp
             )
-            Spacer(Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(8.dp))
             if (ui.mode == Mode.FACE) {
                 Text(
                     text = ui.face.text,
@@ -117,7 +124,7 @@ fun CameraScreen(vm: MainViewModel) {
         if (ui.mode == Mode.HAND) {
             Text(
                 text = "One hand: move  ·  Pinch: change shape  ·  Two hands: stretch and turn",
-                color = Color.White.copy(alpha = 0.8f),
+                color = Color(0xFF00E5FF).copy(alpha = 0.9f),
                 fontSize = 14.sp,
                 textAlign = TextAlign.Center,
                 modifier = Modifier
