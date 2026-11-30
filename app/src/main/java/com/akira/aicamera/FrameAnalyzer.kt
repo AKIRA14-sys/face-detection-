@@ -6,12 +6,10 @@ import android.graphics.Matrix
 import android.os.SystemClock
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
-import androidx.camera.core.toBitmap
 import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker
-import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarkerOptions
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
@@ -31,7 +29,7 @@ class FrameAnalyzer(context: Context, private val vm: MainViewModel) : ImageAnal
     private val handLandmarker: HandLandmarker? = try {
         HandLandmarker.createFromOptions(
             context,
-            HandLandmarkerOptions.builder()
+            HandLandmarker.HandLandmarkerOptions.builder()
                 .setBaseOptions(BaseOptions.builder().setModelAssetPath("hand_landmarker.task").build())
                 .setRunningMode(RunningMode.LIVE_STREAM)
                 .setNumHands(2)
@@ -50,6 +48,8 @@ class FrameAnalyzer(context: Context, private val vm: MainViewModel) : ImageAnal
 
     override fun analyze(imageProxy: ImageProxy) {
         val bitmap: Bitmap? = try {
+            // CameraX ImageProxy.toBitmap() (interface default method).
+            // Output format is set to RGBA_8888 in CameraScreen.
             rotate(imageProxy.toBitmap(), imageProxy.imageInfo.rotationDegrees)
         } catch (e: Exception) {
             null
