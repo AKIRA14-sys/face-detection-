@@ -23,6 +23,7 @@ class FrameAnalyzer(context: Context, private val vm: MainViewModel) : ImageAnal
     private val faceDetector = FaceDetection.getClient(
         FaceDetectorOptions.Builder()
             .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
+            .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
             .build()
     )
 
@@ -48,8 +49,6 @@ class FrameAnalyzer(context: Context, private val vm: MainViewModel) : ImageAnal
 
     override fun analyze(imageProxy: ImageProxy) {
         val bitmap: Bitmap? = try {
-            // CameraX ImageProxy.toBitmap() (interface default method).
-            // Output format is set to RGBA_8888 in CameraScreen.
             rotate(imageProxy.toBitmap(), imageProxy.imageInfo.rotationDegrees)
         } catch (e: Exception) {
             null
@@ -58,15 +57,20 @@ class FrameAnalyzer(context: Context, private val vm: MainViewModel) : ImageAnal
         }
         val frame = bitmap ?: return
 
-        // MediaPipe LIVE_STREAM requires strictly increasing timestamps
-        val now = if (SystemClock.uptimeMillis() > lastTimestampMs) SystemClock.uptimeMillis() else lastTimestampMs + 1
+        val now = if (SystemClock.uptimeMillis() > lastTimestampMs) {
+            SystemClock.uptimeMillis()
+        } else {
+            lastTimestampMs + 1
+        }
         lastTimestampMs = now
 
         handLandmarker?.detectAsync(BitmapImageBuilder(frame).build(), now)
 
         if (vm.ui.value.mode == Mode.FACE) {
             faceDetector.process(InputImage.fromBitmap(frame, 0))
-                .addOnSuccessListener { faces -> vm.onFaces(faces, frame.width) }
+                .addOnSuccessListener { faces ->
+                    vm.onFaces(faces, frame.width, frame.height)
+                }
         }
     }
 
