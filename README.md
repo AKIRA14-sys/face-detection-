@@ -21,8 +21,8 @@ locally (ML Kit + MediaPipe) — no video ever leaves the device.
 
 - Kotlin + Jetpack Compose (Material 3)
 - CameraX (preview + `ImageAnalysis`)
-- ML Kit Face Detection (`PERFORMANCE_MODE_FAST`, landmarks on)
-- MediaPipe Tasks Vision Hand Landmarker (2 hands, `LIVE_STREAM`)
+- ML Kit Face Detection (`PERFORMANCE_MODE_FAST`)
+- MediaPipe Gesture Recognizer (2 hands) and Face Landmarker (`VIDEO` mode)
 - Min SDK 26 · Target SDK 34 · Java 17
 
 ## Build
@@ -36,7 +36,7 @@ gradle assembleDebug
 ```
 
 Or use GitHub Actions: the **Build APK** workflow (`.github/workflows/ai-camera-setup.yml`)
-runs on every push/PR and uploads the debug APK as an artifact.
+runs on pushes to `main`, pull requests, and manual dispatch; it uploads the debug APK as an artifact.
 
 > TODO: add a Gradle wrapper (`gradle wrapper`) so `./gradlew` works locally.
 
@@ -57,14 +57,13 @@ app/src/main/java/com/akira/aicamera/
   CubeView.kt        — 3D wireframe shapes (cube / pyramid / octahedron)
 app/src/main/assets/
   gesture_recognizer.task — MediaPipe canned gesture model (8 MB)
-  hand_landmarker.task — previous hand model (7.5 MB)
 ```
 
 ## Roadmap / ideas
 
 - [ ] Gradle wrapper + version catalog
 - [ ] Unit tests for gesture math (pinch, two-hand scale/rotate)
-- [ ] Fix overlay alignment for `FILL_CENTER` preview cropping (aspect-ratio aware mapping)
+- [ ] Validate and improve overlay alignment on devices with different preview/analysis crops
 - [x] Face landmarker point cloud instead of 9 ML Kit dots
 - [x] Gesture recognizer (thumbs up, open palm, fist, peace)
 - [x] Screenshot capture of the holo overlay
@@ -87,7 +86,8 @@ app/src/main/assets/
   about 10 FPS. Settings persist on the device.
 - The build downloads the official MediaPipe face landmarker model and verifies
   its SHA-256. It needs network access on the first build (or after `clean`).
-  The gesture bundle is the MediaPipe canned model, SHA-256
+  The gesture bundle is the MediaPipe canned model (mirrored from
+  `R2W1cs/TRADUMust`, `public/models/gesture_recognizer.task`), SHA-256
   `97952348cf6a6a4915c2ea1496b4b37ebabc50cbbf80571435643c455f2b0482`.
   The face model URL and digest are pinned in `app/build.gradle.kts`.
 
