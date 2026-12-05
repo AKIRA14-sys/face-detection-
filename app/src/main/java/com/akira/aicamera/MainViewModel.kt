@@ -4,7 +4,6 @@ import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import com.google.mediapipe.tasks.components.containers.NormalizedLandmark
 import com.google.mlkit.vision.face.Face
-import com.google.mlkit.vision.face.FaceLandmark
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -44,7 +43,16 @@ data class UiState(
     val handLandmarks: List<List<HoloPoint>> = emptyList(),
     /** Face landmark dots for the holographic overlay. */
     val faceLandmarks: List<HoloPoint> = emptyList(),
-    val error: String? = null
+    val error: String? = null,
+    val gesture: String = "No gesture",
+    val fps: Float = 0f,
+    val inferenceMs: Long = 0,
+    val batterySaver: Boolean = false,
+    val smoothing: Float = 0.55f,
+    val pinchSensitivity: Float = 0.4f,
+    val gestureConfidence: Float = 0.6f,
+    val imageWidth: Int = 1,
+    val imageHeight: Int = 1
 )
 
 class MainViewModel : ViewModel() {
@@ -77,40 +85,32 @@ class MainViewModel : ViewModel() {
             else -> FaceStatus(FaceKind.FOCUSED, "Focused")
         }
 
-        // Build cyan-style face dots (mirrored for front camera)
-        val dots = mutableListOf<HoloPoint>()
-        if (face != null && imageWidth > 0 && imageHeight > 0) {
-            val ids = listOf(
-                FaceLandmark.LEFT_EYE,
-                FaceLandmark.RIGHT_EYE,
-                FaceLandmark.NOSE_BASE,
-                FaceLandmark.MOUTH_LEFT,
-                FaceLandmark.MOUTH_RIGHT,
-                FaceLandmark.LEFT_CHEEK,
-                FaceLandmark.RIGHT_CHEEK,
-                FaceLandmark.LEFT_EAR,
-                FaceLandmark.RIGHT_EAR
-            )
-            for (id in ids) {
-                val lm = face.getLandmark(id) ?: continue
-                val x = 1f - (lm.position.x / imageWidth)
-                val y = lm.position.y / imageHeight
-                dots.add(HoloPoint(x, y))
-            }
-        }
-
-        // NOTE: do not wipe handLandmarks here — that made the hand skeleton flicker
-        // in FACE mode, since face callbacks arrive more often than hand callbacks.
-        _ui.update { it.copy(face = status, faceLandmarks = dots, error = null) }
+        _ui.update { it.copy(face = status) }
     }
 
+    fun onFaceMesh(points: List<NormalizedLandmark>, front: Boolean, width: Int, height: Int) {
+        if (_ui.value.mode != Mode.FACE) return
+        _ui.update { it.copy(faceLandmarks = points.map { p -> HoloPoint(if (front) 1f - p.x() else p.x(), p.y()) }, imageWidth = width, imageHeight = height) }
+    }
+
+    fun onPerformance(fps: Float, inferenceMs: Long) {
+        _ui.update { it.copy(fps = fps, inferenceMs = inferenceMs) }
+    }
+    fun setBatterySaver(value: Boolean) { _ui.update { it.copy(batterySaver = value) } }
+    fun setSmoothing(value: Float) { _ui.update { it.copy(smoothing = value.coerceIn(0.1f, 1f)) } }
+    fun setPinchSensitivity(value: Float) { _ui.update { it.copy(pinchSensitivity = value.coerceIn(0.2f, 0.8f)) } }
+    fun setGestureConfidence(value: Float) { _ui.update { it.copy(gestureConfidence = value.coerceIn(0.3f, 0.95f)) } }
+
     @Synchronized
-    fun onHands(hands: List<List<NormalizedLandmark>>) {
+    fun onHands(hands: List<List<NormalizedLandmark>>, front: Boolean, category: String?, confidence: Float, width: Int, height: Int) {
+        val gesture = if (category != null && category != "None" && confidence >= _ui.value.gestureConfidence)
+            category.replace('_', ' ') else "No gesture"
+        _ui.update { it.copy(gesture = gesture, imageWidth = width, imageHeight = height) }
         val now = SystemClock.uptimeMillis()
 
         // Convert to screen points (mirror X for front camera)
         val drawn = hands.map { hand ->
-            hand.map { lm -> HoloPoint(1f - lm.x(), lm.y()) }
+            hand.map { lm -> HoloPoint(if (front) 1f - lm.x() else lm.x(), lm.y()) }
         }
 
         if (_ui.value.mode == Mode.FACE) {
@@ -123,12 +123,11 @@ class MainViewModel : ViewModel() {
                         mode = Mode.HAND,
                         handLandmarks = drawn,
                         faceLandmarks = emptyList(),
-                        error = null
                     )
                 }
             } else {
                 // Still in face mode: show hand skeleton if a hand is visible
-                _ui.update { it.copy(handLandmarks = drawn, error = null) }
+                _ui.update { it.copy(handLandmarks = drawn) }
             }
             return
         }
@@ -136,7 +135,7 @@ class MainViewModel : ViewModel() {
         if (hands.isEmpty()) {
             twoHandsActive = false
             pinchWas.fill(false)
-            _ui.update { it.copy(handLandmarks = emptyList(), error = null) }
+            _ui.update { it.copy(handLandmarks = emptyList()) }
             if (_ui.value.autoMode && now - lastHandSeenMs > 2000) {
                 _ui.update { it.copy(mode = Mode.FACE) }
             }
@@ -144,7 +143,7 @@ class MainViewModel : ViewModel() {
         }
 
         lastHandSeenMs = now
-        applyHands(hands, drawn, now)
+        applyHands(hands, drawn, now, front)
     }
 
     @Synchronized
@@ -175,7 +174,8 @@ class MainViewModel : ViewModel() {
     private fun applyHands(
         hands: List<List<NormalizedLandmark>>,
         drawn: List<List<HoloPoint>>,
-        now: Long
+        now: Long,
+        front: Boolean
     ) {
         val cur = _ui.value.cube
         val targetX: Float
@@ -186,9 +186,9 @@ class MainViewModel : ViewModel() {
         if (hands.size >= 2) {
             val a = palmCenter(hands[0])
             val b = palmCenter(hands[1])
-            val ax = 1f - a.first
+            val ax = if (front) 1f - a.first else a.first
             val ay = a.second
-            val bx = 1f - b.first
+            val bx = if (front) 1f - b.first else b.first
             val by = b.second
             val dx = bx - ax
             val dy = by - ay
@@ -211,7 +211,7 @@ class MainViewModel : ViewModel() {
         } else {
             twoHandsActive = false
             val w = palmCenter(hands[0])
-            targetX = 1f - w.first
+            targetX = if (front) 1f - w.first else w.first
             targetY = w.second
             targetScale = cur.scale
             targetRot = cur.rotation
@@ -229,7 +229,7 @@ class MainViewModel : ViewModel() {
         }
 
         // Faster follow (was 0.35) → less lag, still a bit smooth
-        val k = 0.55f
+        val k = _ui.value.smoothing
         val newCube = CubeState(
             centerX = cur.centerX + (targetX - cur.centerX) * k,
             centerY = cur.centerY + (targetY - cur.centerY) * k,
@@ -242,7 +242,6 @@ class MainViewModel : ViewModel() {
                 cube = newCube,
                 handLandmarks = drawn,
                 faceLandmarks = emptyList(),
-                error = null
             )
         }
     }
@@ -272,6 +271,6 @@ class MainViewModel : ViewModel() {
         val pinchDist = hypot(thumb.x() - index.x(), thumb.y() - index.y())
         // Scale by hand size so the gesture works near and far from the camera.
         val handSize = hypot(hand[9].x() - hand[0].x(), hand[9].y() - hand[0].y())
-        return pinchDist < max(handSize, 0.02f) * 0.4f
+        return pinchDist < max(handSize, 0.02f) * _ui.value.pinchSensitivity
     }
 }

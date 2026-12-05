@@ -1,5 +1,12 @@
 package com.akira.aicamera
 
+import android.app.Activity
+import android.content.ContextWrapper
+import android.graphics.Bitmap
+import android.os.Handler
+import android.os.Looper
+import android.view.PixelCopy
+import android.widget.Toast
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -23,6 +30,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
@@ -69,23 +82,71 @@ fun CameraScreen(vm: MainViewModel) {
     }
 
     var useFrontCamera by remember { mutableStateOf(true) }
+    var showSettings by remember { mutableStateOf(false) }
+    var pendingCapture by remember { mutableStateOf<Bitmap?>(null) }
+    val prefs = remember { context.getSharedPreferences("camera_settings", Context.MODE_PRIVATE) }
+    LaunchedEffect(Unit) {
+        vm.setBatterySaver(prefs.getBoolean("battery", false))
+        vm.setSmoothing(prefs.getFloat("smoothing", 0.55f))
+        vm.setPinchSensitivity(prefs.getFloat("pinch", 0.4f))
+        vm.setGestureConfidence(prefs.getFloat("confidence", 0.6f))
+    }
+    val saveCapture = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { uri ->
+        val bitmap = pendingCapture
+        pendingCapture = null
+        if (bitmap != null) {
+            if (uri == null) bitmap.recycle() else Thread {
+                val success = try {
+                    context.contentResolver.openOutputStream(uri)?.use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) } ?: false
+                } catch (e: Exception) { false } finally { bitmap.recycle() }
+                Handler(Looper.getMainLooper()).post {
+                    Toast.makeText(context, if (success) "Screenshot saved" else "Could not save screenshot", Toast.LENGTH_SHORT).show()
+                }
+            }.start()
+        }
+    }
 
     val previewView = remember {
-        PreviewView(context).apply { scaleType = PreviewView.ScaleType.FILL_CENTER }
+        PreviewView(context).apply { scaleType = PreviewView.ScaleType.FILL_CENTER; implementationMode = PreviewView.ImplementationMode.COMPATIBLE }
     }
     val analysisExecutor: ExecutorService = remember { Executors.newSingleThreadExecutor() }
     val analyzer = remember { FrameAnalyzer(context, vm) }
 
     DisposableEffect(Unit) {
         onDispose {
-            analyzer.close()
+            pendingCapture?.recycle()
+            analysisExecutor.execute { analyzer.close() }
             analysisExecutor.shutdown()
         }
     }
 
-    LaunchedEffect(hasPermission, useFrontCamera) {
+    DisposableEffect(hasPermission, useFrontCamera, ui.batterySaver) {
+        var active = true
+        var boundProvider: ProcessCameraProvider? = null
+        var boundPreview: Preview? = null
+        var boundAnalysis: ImageAnalysis? = null
         if (hasPermission) {
-            bindCamera(context, lifecycleOwner, previewView, analysisExecutor, analyzer, vm, useFrontCamera)
+            val future = ProcessCameraProvider.getInstance(context)
+            future.addListener({
+                if (active) try {
+                    val provider = future.get()
+                    val preview = Preview.Builder().build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
+                    val analysis = ImageAnalysis.Builder()
+                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
+                        .setTargetResolution(if (ui.batterySaver) Size(320, 240) else Size(640, 480))
+                        .build().also { it.setAnalyzer(analysisExecutor, analyzer) }
+                    val selector = if (useFrontCamera) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+                    analyzer.frontCamera = useFrontCamera
+                    provider.bindToLifecycle(lifecycleOwner, selector, preview, analysis)
+                    boundProvider = provider; boundPreview = preview; boundAnalysis = analysis
+                } catch (e: Exception) { vm.onError("Camera failed to start: ${e.message}") }
+            }, ContextCompat.getMainExecutor(context))
+        }
+        onDispose {
+            active = false
+            boundAnalysis?.clearAnalyzer()
+            if (boundPreview != null && boundAnalysis != null) boundProvider?.unbind(boundPreview, boundAnalysis)
         }
     }
 
@@ -96,11 +157,12 @@ fun CameraScreen(vm: MainViewModel) {
         HoloOverlay(
             hands = ui.handLandmarks,
             faceDots = ui.faceLandmarks,
+            imageWidth = ui.imageWidth, imageHeight = ui.imageHeight,
             modifier = Modifier.fillMaxSize()
         )
 
         if (ui.mode == Mode.HAND) {
-            CubeView(state = ui.cube, modifier = Modifier.fillMaxSize())
+            CubeView(state = ui.cube, imageWidth = ui.imageWidth, imageHeight = ui.imageHeight, modifier = Modifier.fillMaxSize())
         }
 
         Column(
@@ -117,6 +179,7 @@ fun CameraScreen(vm: MainViewModel) {
                 color = Color(0xFF00E5FF).copy(alpha = 0.85f),
                 fontSize = 12.sp
             )
+            Text("${ui.gesture}  ·  ${ui.fps.toInt()} FPS  ·  ${ui.inferenceMs} ms inference", color = Color.White, fontSize = 12.sp)
             Spacer(modifier = Modifier.height(8.dp))
             if (ui.mode == Mode.FACE) {
                 Text(
@@ -151,7 +214,28 @@ fun CameraScreen(vm: MainViewModel) {
                 ModeButton("Auto", selected = ui.autoMode) { vm.setAutoMode(true) }
                 ModeButton("Face", selected = !ui.autoMode && ui.mode == Mode.FACE) { vm.setMode(Mode.FACE) }
                 ModeButton("Hand", selected = !ui.autoMode && ui.mode == Mode.HAND) { vm.setMode(Mode.HAND) }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ModeButton("Switch cam", selected = false) { useFrontCamera = !useFrontCamera }
+                ModeButton("Settings", selected = false) { showSettings = true }
+                ModeButton("Capture", selected = false) {
+                    val activity = context.findActivity()
+                    if (activity == null || !hasPermission || activity.window.decorView.width == 0 || activity.window.decorView.height == 0) {
+                        Toast.makeText(context, "Camera is not ready", Toast.LENGTH_SHORT).show()
+                    } else {
+                        val view = activity.window.decorView
+                        val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+                        try {
+                            PixelCopy.request(activity.window, bitmap, { result ->
+                                if (result == PixelCopy.SUCCESS) {
+                                    pendingCapture?.recycle()
+                                    pendingCapture = bitmap
+                                    saveCapture.launch("AI-Camera-${System.currentTimeMillis()}.png")
+                                } else { bitmap.recycle(); Toast.makeText(context, "Screenshot failed", Toast.LENGTH_SHORT).show() }
+                            }, Handler(Looper.getMainLooper()))
+                        } catch (e: Exception) { bitmap.recycle(); Toast.makeText(context, "Screenshot failed", Toast.LENGTH_SHORT).show() }
+                    }
+                }
             }
         }
 
@@ -194,6 +278,25 @@ fun CameraScreen(vm: MainViewModel) {
             }
         }
     }
+    if (showSettings) {
+        AlertDialog(onDismissRequest = { showSettings = false }, title = { Text("Camera settings") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Battery saver", modifier = Modifier.weight(1f))
+                        Switch(checked = ui.batterySaver, onCheckedChange = { vm.setBatterySaver(it); prefs.edit().putBoolean("battery", it).apply() })
+                    }
+                    Text("Lower analysis resolution and up to 10 FPS", fontSize = 12.sp)
+                    Text("Tracking response: ${"%.2f".format(ui.smoothing)}")
+                    Slider(value = ui.smoothing, onValueChange = { vm.setSmoothing(it); prefs.edit().putFloat("smoothing", it).apply() }, valueRange = 0.1f..1f)
+                    Text("Pinch sensitivity: ${"%.2f".format(ui.pinchSensitivity)}")
+                    Slider(value = ui.pinchSensitivity, onValueChange = { vm.setPinchSensitivity(it); prefs.edit().putFloat("pinch", it).apply() }, valueRange = 0.2f..0.8f)
+                    Text("Gesture confidence: ${"%.2f".format(ui.gestureConfidence)}")
+                    Slider(value = ui.gestureConfidence, onValueChange = { vm.setGestureConfidence(it); prefs.edit().putFloat("confidence", it).apply() }, valueRange = 0.3f..0.95f)
+                }
+            }, confirmButton = { TextButton(onClick = { showSettings = false }) { Text("Done") } })
+    }
+
 }
 
 @Composable
@@ -216,46 +319,8 @@ private fun FaceKind.color(): Color = when (this) {
     FaceKind.NONE -> Color(0xFF9E9E9E)
 }
 
-private fun bindCamera(
-    context: Context,
-    lifecycleOwner: LifecycleOwner,
-    previewView: PreviewView,
-    executor: ExecutorService,
-    analyzer: FrameAnalyzer,
-    vm: MainViewModel,
-    useFrontCamera: Boolean
-) {
-    val future = ProcessCameraProvider.getInstance(context)
-    future.addListener({
-        try {
-            val provider = future.get()
-
-            val preview = Preview.Builder().build().also {
-                it.setSurfaceProvider(previewView.surfaceProvider)
-            }
-
-            val analysis = ImageAnalysis.Builder()
-                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
-                .setTargetResolution(Size(480, 640))
-                .build()
-                .also { it.setAnalyzer(executor, analyzer) }
-
-            val selector = if (useFrontCamera) {
-                CameraSelector.DEFAULT_FRONT_CAMERA
-            } else {
-                CameraSelector.DEFAULT_BACK_CAMERA
-            }
-
-            provider.unbindAll()
-            provider.bindToLifecycle(
-                lifecycleOwner,
-                selector,
-                preview,
-                analysis
-            )
-        } catch (e: Exception) {
-            vm.onError("Camera failed to start: ${e.message}")
-        }
-    }, ContextCompat.getMainExecutor(context))
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

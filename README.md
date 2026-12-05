@@ -7,7 +7,7 @@ locally (ML Kit + MediaPipe) — no video ever leaves the device.
 ## Features
 
 - **FACE MODE** — shows whether you're focused, turned away, or too close,
-  with face landmark dots.
+  with a face-landmark point cloud.
 - **HAND MODE** — shows a 21-point hand skeleton and a 3D wireframe shape
   (cube / pyramid / octahedron) you control with gestures:
   - One hand: move the shape
@@ -15,7 +15,7 @@ locally (ML Kit + MediaPipe) — no video ever leaves the device.
   - Two hands: stretch to scale, rotate to turn
 - Auto-switches between FACE and HAND mode, with manual **Auto / Face / Hand**
   lock buttons and a **front/back camera switch**.
-- Runs entirely on-device: ML Kit Face Detection + MediaPipe Hand Landmarker.
+- Runs entirely on-device: ML Kit Face Detection + MediaPipe Face Landmarker and Gesture Recognizer.
 
 ## Tech stack
 
@@ -43,7 +43,7 @@ runs on every push/PR and uploads the debug APK as an artifact.
 ## Privacy
 
 All detection is on-device. The app requests only the `CAMERA` permission and
-has no network permission — frames are never stored or uploaded.
+has no network permission — frames are never uploaded. Screenshots are saved only when you choose a location.
 
 ## Project layout
 
@@ -51,12 +51,13 @@ has no network permission — frames are never stored or uploaded.
 app/src/main/java/com/akira/aicamera/
   MainActivity.kt    — entry point (edge-to-edge, dark Material 3)
   CameraScreen.kt    — CameraX preview + overlay + controls
-  FrameAnalyzer.kt   — per-frame inference (hand always, face throttled)
+  FrameAnalyzer.kt   — per-frame gesture inference and throttled face tracking
   MainViewModel.kt   — UI state, mode switching, gesture logic
   HoloOverlay.kt     — face dots + hand skeleton drawing
   CubeView.kt        — 3D wireframe shapes (cube / pyramid / octahedron)
 app/src/main/assets/
-  hand_landmarker.task — MediaPipe hand model (7.5 MB)
+  gesture_recognizer.task — MediaPipe canned gesture model (8 MB)
+  hand_landmarker.task — previous hand model (7.5 MB)
 ```
 
 ## Roadmap / ideas
@@ -64,9 +65,32 @@ app/src/main/assets/
 - [ ] Gradle wrapper + version catalog
 - [ ] Unit tests for gesture math (pinch, two-hand scale/rotate)
 - [ ] Fix overlay alignment for `FILL_CENTER` preview cropping (aspect-ratio aware mapping)
-- [ ] Full face mesh (MediaPipe Face Landmarker, 468 points) instead of 9 ML Kit dots
-- [ ] Gesture recognizer (thumbs up, open palm, fist, peace) via MediaPipe GestureRecognizer
-- [ ] Photo/screenshot capture of the holo overlay
-- [ ] Performance HUD (FPS + inference time) and battery-saver analysis resolution
+- [x] Face landmarker point cloud instead of 9 ML Kit dots
+- [x] Gesture recognizer (thumbs up, open palm, fist, peace)
+- [x] Screenshot capture of the holo overlay
+- [x] Performance HUD and battery-saver analysis resolution
 - [ ] Release signing + App Bundle (AAB) for Play Store, R8 minification
 - [ ] Bump to compile/target SDK 35 (needs AGP 8.6+)
+
+## New camera controls
+
+- Face mode renders the MediaPipe face-landmarker point cloud alongside ML Kit's
+  face status. Gesture recognition displays the highest-scoring canned hand
+  gesture (including open palm, fist, victory and thumbs up/down). Pinch and
+  two-hand manipulation still control the shape.
+- **Capture** takes a screenshot of the app window (preview, overlays and UI).
+  Choose a location in the Android document picker; screenshots are saved only
+  when you choose a destination. No storage permission is required.
+- The HUD shows analysis FPS and the most recent processing time. **Settings**
+  lets you adjust tracking response, pinch sensitivity and gesture confidence.
+  Battery saver requests a lower analysis resolution and limits analysis to
+  about 10 FPS. Settings persist on the device.
+- The build downloads the official MediaPipe face landmarker model and verifies
+  its SHA-256. It needs network access on the first build (or after `clean`).
+  The gesture bundle is the MediaPipe canned model, SHA-256
+  `97952348cf6a6a4915c2ea1496b4b37ebabc50cbbf80571435643c455f2b0482`.
+  The face model URL and digest are pinned in `app/build.gradle.kts`.
+
+Overlay mapping assumes preview and analysis have the same camera crop;
+alignment can still vary by device. Verify camera switching, screenshot capture,
+recognition and battery-saver behaviour on a physical device.
