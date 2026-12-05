@@ -32,7 +32,7 @@ private fun geometryFor(type: ShapeType): Geometry = when (type) {
         }
         val e = mutableListOf<Pair<Int, Int>>()
         for (i in 0 until 8) for (j in i + 1 until 8) {
-            if (Integer.bitCount(i xor j) == 1) e.add(i to j)
+            if ((i xor j).countOneBits() == 1) e.add(i to j)
         }
         Geometry(v, e)
     }
@@ -100,6 +100,13 @@ fun CubeView(state: CubeState, modifier: Modifier = Modifier) {
                 start = Offset(cx + points[a].x * unit, cy + points[a].y * unit),
                 end = Offset(cx + points[b].x * unit, cy + points[b].y * unit),
                 strokeWidth = 6f
+            )
+        }
+        for (p in points) {
+            drawCircle(
+                color = color,
+                radius = 5f,
+                center = Offset(cx + p.x * unit, cy + p.y * unit)
             )
         }
     }

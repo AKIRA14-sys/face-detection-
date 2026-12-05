@@ -15,6 +15,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,11 +23,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,6 +44,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -49,7 +52,7 @@ import java.util.concurrent.Executors
 fun CameraScreen(vm: MainViewModel) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val ui by vm.ui.collectAsState()
+    val ui by vm.ui.collectAsStateWithLifecycle()
 
     var hasPermission by remember {
         mutableStateOf(
@@ -65,6 +68,8 @@ fun CameraScreen(vm: MainViewModel) {
         if (!hasPermission) permissionLauncher.launch(Manifest.permission.CAMERA)
     }
 
+    var useFrontCamera by remember { mutableStateOf(true) }
+
     val previewView = remember {
         PreviewView(context).apply { scaleType = PreviewView.ScaleType.FILL_CENTER }
     }
@@ -78,8 +83,10 @@ fun CameraScreen(vm: MainViewModel) {
         }
     }
 
-    LaunchedEffect(hasPermission) {
-        if (hasPermission) bindCamera(context, lifecycleOwner, previewView, analysisExecutor, analyzer, vm)
+    LaunchedEffect(hasPermission, useFrontCamera) {
+        if (hasPermission) {
+            bindCamera(context, lifecycleOwner, previewView, analysisExecutor, analyzer, vm, useFrontCamera)
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
@@ -121,30 +128,84 @@ fun CameraScreen(vm: MainViewModel) {
             }
         }
 
-        if (ui.mode == Mode.HAND) {
+        // Bottom controls: gesture hint + mode lock + camera switch
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 16.dp, start = 16.dp, end = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
             Text(
-                text = "One hand: move  ·  Pinch: change shape  ·  Two hands: stretch and turn",
+                text = if (ui.mode == Mode.HAND) {
+                    "One hand: move  ·  Pinch: change shape  ·  Two hands: stretch and turn"
+                } else {
+                    "Show a hand to control the holo cube"
+                },
                 color = Color(0xFF00E5FF).copy(alpha = 0.9f),
                 fontSize = 14.sp,
-                textAlign = TextAlign.Center,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(bottom = 24.dp, start = 16.dp, end = 16.dp)
+                textAlign = TextAlign.Center
             )
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ModeButton("Auto", selected = ui.autoMode) { vm.setAutoMode(true) }
+                ModeButton("Face", selected = !ui.autoMode && ui.mode == Mode.FACE) { vm.setMode(Mode.FACE) }
+                ModeButton("Hand", selected = !ui.autoMode && ui.mode == Mode.HAND) { vm.setMode(Mode.HAND) }
+                ModeButton("Switch cam", selected = false) { useFrontCamera = !useFrontCamera }
+            }
+        }
+
+        if (!hasPermission) {
+            Column(
+                modifier = Modifier.fillMaxSize().background(Color.Black),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    text = "Camera permission is needed for face and hand detection.",
+                    color = Color.White,
+                    fontSize = 16.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(24.dp)
+                )
+                Button(onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) }) {
+                    Text("Grant permission")
+                }
+            }
         }
 
         ui.error?.let { message ->
-            Text(
-                text = message,
-                color = Color(0xFFF44336),
-                fontSize = 14.sp,
-                textAlign = TextAlign.Center,
+            Column(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .padding(24.dp)
-            )
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = message,
+                    color = Color(0xFFF44336),
+                    fontSize = 14.sp,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Button(onClick = { vm.clearError() }) {
+                    Text("Dismiss")
+                }
+            }
         }
+    }
+}
+
+@Composable
+private fun ModeButton(text: String, selected: Boolean, onClick: () -> Unit) {
+    Button(
+        onClick = onClick,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (selected) Color(0xFF00E5FF) else Color(0xFF37474F),
+            contentColor = if (selected) Color.Black else Color.White
+        )
+    ) {
+        Text(text, fontSize = 12.sp)
     }
 }
 
@@ -161,7 +222,8 @@ private fun bindCamera(
     previewView: PreviewView,
     executor: ExecutorService,
     analyzer: FrameAnalyzer,
-    vm: MainViewModel
+    vm: MainViewModel,
+    useFrontCamera: Boolean
 ) {
     val future = ProcessCameraProvider.getInstance(context)
     future.addListener({
@@ -179,10 +241,16 @@ private fun bindCamera(
                 .build()
                 .also { it.setAnalyzer(executor, analyzer) }
 
+            val selector = if (useFrontCamera) {
+                CameraSelector.DEFAULT_FRONT_CAMERA
+            } else {
+                CameraSelector.DEFAULT_BACK_CAMERA
+            }
+
             provider.unbindAll()
             provider.bindToLifecycle(
                 lifecycleOwner,
-                CameraSelector.DEFAULT_FRONT_CAMERA,
+                selector,
                 preview,
                 analysis
             )
