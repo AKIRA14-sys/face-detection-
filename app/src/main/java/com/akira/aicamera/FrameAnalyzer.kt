@@ -10,116 +10,98 @@ import androidx.camera.core.ImageProxy
 import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.vision.core.RunningMode
-import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker
+import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker
+import com.google.mediapipe.tasks.vision.gesturerecognizer.GestureRecognizer
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
 
-/**
- * Runs on a background thread for every camera frame.
- * Hand tracking always runs. Face detection runs only in FACE mode, throttled.
- */
+/** Synchronous MediaPipe video inference on CameraX's single analysis thread. */
 class FrameAnalyzer(context: Context, private val vm: MainViewModel) : ImageAnalysis.Analyzer {
+    private val faceDetector = FaceDetection.getClient(FaceDetectorOptions.Builder()
+        .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST).build())
+    private val gestureRecognizer = try {
+        GestureRecognizer.createFromOptions(context, GestureRecognizer.GestureRecognizerOptions.builder()
+            .setBaseOptions(BaseOptions.builder().setModelAssetPath("gesture_recognizer.task").build())
+            .setRunningMode(RunningMode.VIDEO).setNumHands(2).build())
+    } catch (e: Exception) { vm.onError("Could not load gesture model: ${e.message}"); null }
+    private val faceLandmarker = try {
+        FaceLandmarker.createFromOptions(context, FaceLandmarker.FaceLandmarkerOptions.builder()
+            .setBaseOptions(BaseOptions.builder().setModelAssetPath("face_landmarker.task").build())
+            .setRunningMode(RunningMode.VIDEO).setNumFaces(1).build())
+    } catch (e: Exception) { vm.onError("Could not load face mesh: ${e.message}"); null }
 
-    private val faceDetector = FaceDetection.getClient(
-        FaceDetectorOptions.Builder()
-            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
-            .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
-            .build()
-    )
-
-    // MediaPipe LIVE_STREAM and ML Kit are both async: never start a new call
-    // while the previous one is still running (dropped frames beat crashes).
-    @Volatile private var handInFlight = false
+    @Volatile var frontCamera = true
+    @Volatile private var closed = false
     @Volatile private var faceInFlight = false
     private var lastFaceMs = 0L
-
-    private val handLandmarker: HandLandmarker? = try {
-        HandLandmarker.createFromOptions(
-            context,
-            HandLandmarker.HandLandmarkerOptions.builder()
-                .setBaseOptions(BaseOptions.builder().setModelAssetPath("hand_landmarker.task").build())
-                .setRunningMode(RunningMode.LIVE_STREAM)
-                .setNumHands(2)
-                .setMinHandDetectionConfidence(0.5f)
-                .setMinTrackingConfidence(0.5f)
-                .setResultListener { result, _ ->
-                    handInFlight = false
-                    vm.onHands(result.landmarks())
-                }
-                .setErrorListener { error ->
-                    handInFlight = false
-                    Log.w(TAG, "Hand tracking error", error)
-                    vm.onError("Hand tracking error: ${error.message}")
-                }
-                .build()
-        )
-    } catch (e: Exception) {
-        Log.e(TAG, "Could not load hand model", e)
-        vm.onError("Could not load hand model: ${e.message}")
-        null
-    }
-
-    private var lastTimestampMs = 0L
+    private var lastFrameMs = 0L
+    private var lastTimestamp = 0L
+    private var fpsStart = 0L
+    private var fpsFrames = 0
 
     override fun analyze(imageProxy: ImageProxy) {
-        val bitmap: Bitmap? = try {
+        val now = SystemClock.uptimeMillis()
+        if (closed || (vm.ui.value.batterySaver && now - lastFrameMs < 100)) {
+            imageProxy.close(); return
+        }
+        lastFrameMs = now
+        val start = SystemClock.elapsedRealtime()
+        val frame = try {
             rotate(imageProxy.toBitmap(), imageProxy.imageInfo.rotationDegrees)
         } catch (e: Exception) {
-            Log.w(TAG, "Frame conversion failed", e)
-            null
-        } finally {
-            imageProxy.close()
-        }
-        val frame = bitmap ?: return
-
-        val now = SystemClock.uptimeMillis()
-        val timestamp = if (now > lastTimestampMs) now else lastTimestampMs + 1
-        lastTimestampMs = timestamp
-
-        // NOTE: `frame` is intentionally not recycled here — MediaPipe/ML Kit
-        // still reference it asynchronously after these calls return.
-        val landmarker = handLandmarker
-        if (landmarker != null && !handInFlight) {
-            handInFlight = true
+            Log.w(TAG, "Frame conversion failed", e); null
+        } finally { imageProxy.close() } ?: return
+        val mirrored = frontCamera
+        try {
+            val timestamp = maxOf(now, lastTimestamp + 1)
+            lastTimestamp = timestamp
+            val mpImage = BitmapImageBuilder(frame).build()
             try {
-                landmarker.detectAsync(BitmapImageBuilder(frame).build(), timestamp)
-            } catch (e: Exception) {
-                handInFlight = false
-                Log.w(TAG, "detectAsync failed", e)
+                gestureRecognizer?.recognizeForVideo(mpImage, timestamp)?.let { result ->
+                    val category = result.gestures().firstOrNull()?.firstOrNull()
+                    vm.onHands(result.landmarks(), mirrored, category?.categoryName(), category?.score() ?: 0f, frame.width, frame.height)
+                }
+                if (vm.ui.value.mode == Mode.FACE && now - lastFaceMs >= 250) {
+                    lastFaceMs = now
+                    faceLandmarker?.detectForVideo(mpImage, timestamp)?.let { result ->
+                        vm.onFaceMesh(result.faceLandmarks().firstOrNull().orEmpty(), mirrored, frame.width, frame.height)
+                    }
+                    // ML Kit works asynchronously, so give it its own bitmap and release it on completion.
+                    if (!faceInFlight) {
+                        val copy = frame.copy(Bitmap.Config.ARGB_8888, false)
+                        if (copy != null) {
+                            faceInFlight = true
+                            try {
+                                faceDetector.process(InputImage.fromBitmap(copy, 0))
+                                    .addOnSuccessListener { faces -> if (!closed) vm.onFaces(faces, copy.width, copy.height) }
+                                    .addOnFailureListener { Log.w(TAG, "Face detection failed", it) }
+                                    .addOnCompleteListener { copy.recycle(); faceInFlight = false }
+                            } catch (e: Exception) { copy.recycle(); faceInFlight = false; Log.w(TAG, "Face detection failed", e) }
+                        }
+                    }
+                }
+            } finally { mpImage.close() }
+            fpsFrames++
+            if (fpsStart == 0L) fpsStart = now
+            if (now - fpsStart >= 1000) {
+                vm.onPerformance(fpsFrames * 1000f / (now - fpsStart), SystemClock.elapsedRealtime() - start)
+                fpsFrames = 0; fpsStart = now
             }
-        }
-
-        // ML Kit face detection is expensive: run at most ~4x/sec, one call at a time.
-        if (vm.ui.value.mode == Mode.FACE && !faceInFlight && now - lastFaceMs >= 250) {
-            faceInFlight = true
-            lastFaceMs = now
-            faceDetector.process(InputImage.fromBitmap(frame, 0))
-                .addOnSuccessListener { faces ->
-                    faceInFlight = false
-                    vm.onFaces(faces, frame.width, frame.height)
-                }
-                .addOnFailureListener { e ->
-                    faceInFlight = false
-                    Log.w(TAG, "Face detection failed", e)
-                }
-        }
+        } catch (e: Exception) {
+            Log.w(TAG, "Inference failed", e)
+            vm.onError("Detection error: ${e.message}")
+        } finally { frame.recycle() }
     }
 
-    fun close() {
-        handLandmarker?.close()
-        faceDetector.close()
-    }
+    /** Call on the analysis executor after clearing the analyzer. */
+    fun close() { closed = true; gestureRecognizer?.close(); faceLandmarker?.close(); faceDetector.close() }
 
     private fun rotate(src: Bitmap, degrees: Int): Bitmap {
         if (degrees == 0) return src
-        val matrix = Matrix().apply { postRotate(degrees.toFloat()) }
-        val rotated = Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true)
-        src.recycle()
+        val rotated = Bitmap.createBitmap(src, 0, 0, src.width, src.height, Matrix().apply { postRotate(degrees.toFloat()) }, true)
+        if (rotated !== src) src.recycle()
         return rotated
     }
-
-    companion object {
-        private const val TAG = "FrameAnalyzer"
-    }
+    companion object { private const val TAG = "FrameAnalyzer" }
 }

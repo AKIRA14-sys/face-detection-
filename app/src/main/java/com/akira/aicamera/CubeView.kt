@@ -76,7 +76,7 @@ private fun project(v: Vec3, yaw: Float, roll: Float, pitch: Float): Offset {
 }
 
 @Composable
-fun CubeView(state: CubeState, modifier: Modifier = Modifier) {
+fun CubeView(state: CubeState, imageWidth: Int, imageHeight: Int, modifier: Modifier = Modifier) {
     val transition = rememberInfiniteTransition(label = "spin")
     val spin by transition.animateFloat(
         initialValue = 0f,
@@ -88,8 +88,11 @@ fun CubeView(state: CubeState, modifier: Modifier = Modifier) {
     val color = Color(0xFF00E5FF)
 
     Canvas(modifier = modifier) {
-        val cx = state.centerX * size.width
-        val cy = state.centerY * size.height
+        val scale = maxOf(size.width / imageWidth.coerceAtLeast(1), size.height / imageHeight.coerceAtLeast(1))
+        val w = imageWidth * scale
+        val h = imageHeight * scale
+        val cx = (size.width - w) / 2f + state.centerX * w
+        val cy = (size.height - h) / 2f + state.centerY * h
         val unit = min(size.width, size.height) * 0.2f * state.scale
 
         val points = geometry.vertices.map { project(it, spin, state.rotation, 0.45f) }

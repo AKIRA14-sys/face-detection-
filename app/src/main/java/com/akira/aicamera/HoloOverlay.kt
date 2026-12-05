@@ -31,26 +31,32 @@ private val HOLO_DIM = Color(0xFF00E5FF).copy(alpha = 0.35f)
 fun HoloOverlay(
     hands: List<List<HoloPoint>>,
     faceDots: List<HoloPoint>,
+    imageWidth: Int,
+    imageHeight: Int,
     modifier: Modifier = Modifier
 ) {
     Canvas(modifier = modifier) {
-        // Face landmark dots
+        // Map the upright analysis image into PreviewView's FILL_CENTER crop.
+        val scale = maxOf(size.width / imageWidth.coerceAtLeast(1), size.height / imageHeight.coerceAtLeast(1))
+        val drawnWidth = imageWidth * scale
+        val drawnHeight = imageHeight * scale
+        fun point(p: HoloPoint) = Offset((size.width - drawnWidth) / 2f + p.x * drawnWidth, (size.height - drawnHeight) / 2f + p.y * drawnHeight)
+        // Full face landmark mesh (rendered as a point cloud).
         for (p in faceDots) {
-            val c = Offset(p.x * size.width, p.y * size.height)
-            drawCircle(color = HOLO_DIM, radius = 10f, center = c)
-            drawCircle(color = HOLO, radius = 4f, center = c)
+            val c = point(p)
+            drawCircle(color = HOLO_DIM, radius = 3f, center = c)
+            drawCircle(color = HOLO, radius = 1.5f, center = c)
         }
 
         // Hand skeletons
         for (hand in hands) {
             if (hand.size < 21) continue
-            drawHandSkeleton(hand)
+            drawHandSkeleton(hand.map(::point))
         }
     }
 }
 
-private fun DrawScope.drawHandSkeleton(hand: List<HoloPoint>) {
-    val pts = hand.map { Offset(it.x * size.width, it.y * size.height) }
+private fun DrawScope.drawHandSkeleton(pts: List<Offset>) {
 
     // Soft glow under the lines
     for ((a, b) in HAND_EDGES) {

@@ -1,3 +1,6 @@
+import java.net.URI
+import java.security.MessageDigest
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -52,4 +55,24 @@ dependencies {
 
     implementation("com.google.mlkit:face-detection:16.1.7")
     implementation("com.google.mediapipe:tasks-vision:0.10.14")
+}
+
+// Fetch the official face model at build time rather than committing another binary.
+// The digest pins its contents and prevents silently packaging a changed download.
+val faceModelDir = layout.buildDirectory.dir("generated/faceModel/assets")
+val downloadFaceModel by tasks.registering {
+    val output = faceModelDir.map { it.file("face_landmarker.task") }
+    outputs.file(output)
+    doLast {
+        val file = output.get().asFile
+        file.parentFile.mkdirs()
+        val bytes = URI("https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task").toURL().openStream().use { it.readBytes() }
+        val sha = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        check(sha == "64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff") { "Face model SHA-256 mismatch" }
+        file.writeBytes(bytes)
+    }
+}
+android.sourceSets.getByName("main").assets.srcDir(faceModelDir)
+tasks.configureEach {
+    if (name.startsWith("merge") && name.endsWith("Assets")) dependsOn(downloadFaceModel)
 }
