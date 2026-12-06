@@ -94,3 +94,7 @@ app/src/main/assets/
 Overlay mapping assumes preview and analysis have the same camera crop;
 alignment can still vary by device. Verify camera switching, screenshot capture,
 recognition and battery-saver behaviour on a physical device.
+
+## Agent smoke test
+
+This section verifies that the patch workflow can propose a documentation-only change.
